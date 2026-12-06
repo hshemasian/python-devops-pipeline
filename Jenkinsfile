@@ -47,46 +47,84 @@ spec:
 
         IMAGE_NAME     = "${params.DOCKER_USER}/${params.APP_NAME}"
         GITOPS_REPO    = "${params.GITOPS_REPO_PATH}"
+        FAILED_STAGE   = 'Unknown'
+        ERROR_DETAILS  = 'Check Jenkins Console Output'
     }
 
     stages {
         stage('Checkout') {
             steps {
-                checkout scm
+                script {
+                    env.FAILED_STAGE = 'Checkout'
+                    try {
+                        checkout scm
+                    } catch (Exception e) {
+                        env.ERROR_DETAILS = e.getMessage()
+                        throw e
+                    }
+                }
             }
         }
 
         stage('Prepare Tag') {
             steps {
                 script {
-                    env.IMAGE_TAG = "build-${env.BUILD_NUMBER}_${new Date().format('yyyy-MM-dd_HH-mm-ss')}"
-                    echo "Generated Image Tag: ${env.IMAGE_TAG}"
+                    env.FAILED_STAGE = 'Prepare Tag'
+                    try {
+                        env.IMAGE_TAG = "build-${env.BUILD_NUMBER}_${new Date().format('yyyy-MM-dd_HH-mm-ss')}"
+                        echo "Generated Image Tag: ${env.IMAGE_TAG}"
+                    } catch (Exception e) {
+                        env.ERROR_DETAILS = e.getMessage()
+                        throw e
+                    }
                 }
             }
         }
 
         stage('Code Quality & Linting') {
             steps {
-                codeQuality(type: 'python')
+                script {
+                    env.FAILED_STAGE = 'Code Quality & Linting'
+                    try {
+                        codeQuality(type: 'python')
+                    } catch (Exception e) {
+                        env.ERROR_DETAILS = e.getMessage()
+                        throw e
+                    }
+                }
             }
         }
 
         stage('Build Docker Image') {
             steps {
                 script {
-                    myLibrary.buildApp("${IMAGE_NAME}:${env.IMAGE_TAG}")
+                    env.FAILED_STAGE = 'Build Docker Image'
+                    try {
+                        myLibrary.buildApp("${IMAGE_NAME}:${env.IMAGE_TAG}")
+                    } catch (Exception e) {
+                        env.ERROR_DETAILS = e.getMessage()
+                        throw e
+                    }
                 }
             }
         }
 
         stage('Smoke Test') {
             steps {
-                sh """
-                    docker rm -f smoke-${env.BUILD_NUMBER} || true
-                    docker run -d --name smoke-${env.BUILD_NUMBER} ${IMAGE_NAME}:${env.IMAGE_TAG}
-                    sleep 5
-                    docker exec smoke-${env.BUILD_NUMBER} python -c "import urllib.request; urllib.request.urlopen('http://localhost:5000/')"
-                """
+                script {
+                    env.FAILED_STAGE = 'Smoke Test'
+                    try {
+                        sh """
+                            docker rm -f smoke-${env.BUILD_NUMBER} || true
+                            docker run -d --name smoke-${env.BUILD_NUMBER} ${IMAGE_NAME}:${env.IMAGE_TAG}
+                            sleep 5
+                            docker exec smoke-${env.BUILD_NUMBER} python -c "import urllib.request; urllib.request.urlopen('http://localhost:5000/')"
+                        """
+                    } catch (Exception e) {
+                        env.ERROR_DETAILS = e.getMessage()
+                        throw e
+                    }
+                }
             }
             post {
                 always {
@@ -97,38 +135,62 @@ spec:
 
         stage('Security Scan') {
             steps {
-                securityScan("${IMAGE_NAME}:${env.IMAGE_TAG}")
+                script {
+                    env.FAILED_STAGE = 'Security Scan'
+                    try {
+                        securityScan("${IMAGE_NAME}:${env.IMAGE_TAG}")
+                    } catch (Exception e) {
+                        env.ERROR_DETAILS = e.getMessage()
+                        throw e
+                    }
+                }
             }
         }
 
         stage('Push to Docker Hub') {
             steps {
-                sh """
-                    echo \$DOCKERHUB_CRED_PSW | docker login -u \$DOCKERHUB_CRED_USR --password-stdin
-                    docker push ${IMAGE_NAME}:${env.IMAGE_TAG}
-                """
+                script {
+                    env.FAILED_STAGE = 'Push to Docker Hub'
+                    try {
+                        sh """
+                            echo \$DOCKERHUB_CRED_PSW | docker login -u \$DOCKERHUB_CRED_USR --password-stdin
+                            docker push ${IMAGE_NAME}:${env.IMAGE_TAG}
+                        """
+                    } catch (Exception e) {
+                        env.ERROR_DETAILS = e.getMessage()
+                        throw e
+                    }
+                }
             }
         }
 
         stage('Update & Render Helm Chart for ArgoCD') {
             steps {
-                sh """
-                    git config --global user.email "jenkins@ci-cd.com"
-                    git config --global user.name "Jenkins CI"
+                script {
+                    env.FAILED_STAGE = 'Update & Render Helm Chart for ArgoCD'
+                    try {
+                        sh """
+                            git config --global user.email "jenkins@ci-cd.com"
+                            git config --global user.name "Jenkins CI"
 
-                    rm -rf gitops-dir
-                    git clone https://${GITHUB_CRED_USR}:${GITHUB_CRED_PSW}@${GITOPS_REPO} gitops-dir
+                            rm -rf gitops-dir
+                            git clone https://${GITHUB_CRED_USR}:${GITHUB_CRED_PSW}@${GITOPS_REPO} gitops-dir
 
-                    curl -sSL https://get.helm.sh/helm-v3.16.1-linux-amd64.tar.gz | tar xz -C /tmp
+                            curl -sSL https://get.helm.sh/helm-v3.16.1-linux-amd64.tar.gz | tar xz -C /tmp
 
-                    mkdir -p gitops-dir/systems/${params.DEPARTMENT}/${params.ENV}
-                    /tmp/linux-amd64/helm template ${params.APP_NAME} ./chart --set image.tag=${env.IMAGE_TAG} > gitops-dir/systems/${params.DEPARTMENT}/${params.ENV}/${params.APP_NAME}.yaml
+                            mkdir -p gitops-dir/systems/${params.DEPARTMENT}/${params.ENV}
+                            /tmp/linux-amd64/helm template ${params.APP_NAME} ./chart --set image.tag=${env.IMAGE_TAG} > gitops-dir/systems/${params.DEPARTMENT}/${params.ENV}/${params.APP_NAME}.yaml
 
-                    cd gitops-dir
-                    git add .
-                    git commit -m "CI: Update image tag to ${env.IMAGE_TAG}"
-                    git push https://${GITHUB_CRED_USR}:${GITHUB_CRED_PSW}@${GITOPS_REPO} main
-                """
+                            cd gitops-dir
+                            git add .
+                            git commit -m "CI: Update image tag to ${env.IMAGE_TAG}"
+                            git push https://${GITHUB_CRED_USR}:${GITHUB_CRED_PSW}@${GITOPS_REPO} main
+                        """
+                    } catch (Exception e) {
+                        env.ERROR_DETAILS = e.getMessage()
+                        throw e
+                    }
+                }
             }
         }
     }
@@ -145,7 +207,10 @@ spec:
             slackSend(
                 channel: '#new-channel',
                 color: 'danger',
-                message: "FAILED: Pipeline '${env.JOB_NAME}' (#${env.BUILD_NUMBER}) failed! (<${env.BUILD_URL}|Check Logs>)"
+                message: """FAILED: Pipeline '${env.JOB_NAME}' (#${env.BUILD_NUMBER}) failed!
+*Failed Stage:* ${env.FAILED_STAGE}
+*Error:* ${env.ERROR_DETAILS}
+<${env.BUILD_URL}console|Open Console Logs>"""
             )
         }
         always {
