@@ -1,3 +1,4 @@
+cat << 'EOF' > ~/python-devops-pipeline/Jenkinsfile
 @Library('my-shared-library') _
 
 pipeline {
@@ -29,7 +30,10 @@ spec:
         }
     }
 
-    // הוספת פרמטרים דינמיים המונעים Hardcoding ומאפשרים שימוש חוזר בפרויקטים אחרים
+    options {
+        skipDefaultCheckout()
+    }
+
     parameters {
         string(name: 'APP_NAME', defaultValue: 'python-devops-pipeline', description: 'Name of the application / Docker image')
         string(name: 'DOCKER_USER', defaultValue: 'hillel456', description: 'Docker Hub Username')
@@ -42,16 +46,20 @@ spec:
         DOCKERHUB_CRED = credentials('dockerhub-credentials')
         GITHUB_CRED    = credentials('github-cred')
 
-        // שימוש במשתנים דינמיים מתוך ה-parameters במקום ערכים קבועים
         IMAGE_NAME     = "${params.DOCKER_USER}/${params.APP_NAME}"
         GITOPS_REPO    = "${params.GITOPS_REPO_PATH}"
     }
 
     stages {
+        stage('Checkout') {
+            steps {
+                checkout scm
+            }
+        }
+
         stage('Prepare Tag') {
             steps {
                 script {
-                    // יצירת טאג קריא ומסודר הכולל את מספר הבולד, התאריך והשעה
                     env.IMAGE_TAG = "build-${env.BUILD_NUMBER}_${new Date().format('yyyy-MM-dd_HH-mm-ss')}"
                     echo "Generated Image Tag: ${env.IMAGE_TAG}"
                 }
@@ -72,6 +80,22 @@ spec:
             }
         }
 
+        stage('Smoke Test') {
+            steps {
+                sh """
+                    docker rm -f smoke-${env.BUILD_NUMBER} || true
+                    docker run -d --name smoke-${env.BUILD_NUMBER} ${IMAGE_NAME}:${env.IMAGE_TAG}
+                    sleep 5
+                    docker exec smoke-${env.BUILD_NUMBER} python -c "import urllib.request; urllib.request.urlopen('http://localhost:5000/')"
+                """
+            }
+            post {
+                always {
+                    sh "docker rm -f smoke-${env.BUILD_NUMBER} || true"
+                }
+            }
+        }
+
         stage('Security Scan') {
             steps {
                 securityScan("${IMAGE_NAME}:${env.IMAGE_TAG}")
@@ -81,7 +105,7 @@ spec:
         stage('Push to Docker Hub') {
             steps {
                 sh """
-                    echo $DOCKERHUB_CRED_PSW | docker login -u $DOCKERHUB_CRED_USR --password-stdin
+                    echo \$DOCKERHUB_CRED_PSW | docker login -u \$DOCKERHUB_CRED_USR --password-stdin
                     docker push ${IMAGE_NAME}:${env.IMAGE_TAG}
                 """
             }
@@ -96,14 +120,11 @@ spec:
                     rm -rf gitops-dir
                     git clone https://${GITHUB_CRED_USR}:${GITHUB_CRED_PSW}@${GITOPS_REPO} gitops-dir
 
-                    # הורדה זמנית של Helm CLI לביצוע ה-template
                     curl -sSL https://get.helm.sh/helm-v3.16.1-linux-amd64.tar.gz | tar xz -C /tmp
 
-                    # רינדור ה-Template עם הטאג החדש ושמירת המניפסט המוכן בתיקיית היעד ב-GitOps
                     mkdir -p gitops-dir/systems/${params.DEPARTMENT}/${params.ENV}
                     /tmp/linux-amd64/helm template ${params.APP_NAME} ./chart --set image.tag=${env.IMAGE_TAG} > gitops-dir/systems/${params.DEPARTMENT}/${params.ENV}/${params.APP_NAME}.yaml
 
-                    # שמירה ודחיפה ל-GitOps Repository
                     cd gitops-dir
                     git add .
                     git commit -m "CI: Update image tag to ${env.IMAGE_TAG}"
@@ -114,6 +135,20 @@ spec:
     }
 
     post {
+        success {
+            slackSend(
+                channel: '#new-channel',
+                color: 'good',
+                message: "SUCCESS: Pipeline '${env.JOB_NAME}' (#${env.BUILD_NUMBER}) finished! Image: `${IMAGE_NAME}:${env.IMAGE_TAG}` (<${env.BUILD_URL}|Open Build>)"
+            )
+        }
+        failure {
+            slackSend(
+                channel: '#new-channel',
+                color: 'danger',
+                message: "FAILED: Pipeline '${env.JOB_NAME}' (#${env.BUILD_NUMBER}) failed! (<${env.BUILD_URL}|Check Logs>)"
+            )
+        }
         always {
             script {
                 myLibrary.cleanup()
@@ -122,3 +157,4 @@ spec:
         }
     }
 }
+EOF
