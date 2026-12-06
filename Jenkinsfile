@@ -1,4 +1,3 @@
-cat << 'EOF' > ~/python-devops-pipeline/Jenkinsfile
 @Library('my-shared-library') _
 
 pipeline {
@@ -157,4 +156,3 @@ spec:
         }
     }
 }
-EOF
